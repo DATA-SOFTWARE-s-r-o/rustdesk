@@ -103,6 +103,10 @@ Future<void> ensureInitialPermanentPassword() async {
 /// the two without needing a new FFI call.
 bool _isInstalledInstance() {
   if (!bind.mainIsInstalled()) return false;
+  // On macOS mainIsInstalled() already checks this process: it is true only
+  // when the running executable lies in /Applications/<app name>.app
+  // (`platform::macos::is_installed`), not for a copy started from the DMG.
+  if (Platform.isMacOS) return true;
   final exe = Platform.resolvedExecutable.split(RegExp(r'[\\/]')).last;
   final expected = '${bind.mainGetAppNameSync()}.exe';
   return exe.toLowerCase() == expected.toLowerCase();

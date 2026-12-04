@@ -24,8 +24,15 @@ different places:
   res/tray-icon.ico
       Tray fallback, compiled into the binary by src/tray.rs.
 
-The remaining res/*.png sizes are Linux/macOS packaging assets. They are
-regenerated for consistency even though this fork only ships Windows.
+  flutter/macos/Runner/AppIcon.icns
+      The macOS application icon (Info.plist CFBundleIconFile): Finder, Dock,
+      the DMG window and the "Open anyway" prompt.
+  res/mac-icon.png
+      The macOS logo the app itself loads.
+
+The remaining res/*.png sizes are Linux packaging assets, regenerated for
+consistency. The macOS menu bar icons (res/mac-tray-*.png) are monochrome
+template images and are deliberately not derived from the colour logo.
 """
 
 import sys
@@ -50,6 +57,12 @@ PNG_TARGETS = [
     ("res/128x128.png", 128),
     ("res/64x64.png", 64),
     ("res/32x32.png", 32),
+    ("res/mac-icon.png", 512),
+]
+
+# Pillow writes every ICNS size up to the source resolution.
+ICNS_TARGETS = [
+    "flutter/macos/Runner/AppIcon.icns",
 ]
 
 ICO_TARGETS = [
@@ -88,6 +101,12 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         src.save(out, "ICO", sizes=[(s, s) for s in usable])
         print("  %-50s %s" % (rel, ",".join(str(s) for s in usable)))
+
+    for rel in ICNS_TARGETS:
+        out = ROOT / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        src.save(out, "ICNS")
+        print("  %-50s icns" % rel)
 
     print("\nDone. Commit the regenerated files.")
 

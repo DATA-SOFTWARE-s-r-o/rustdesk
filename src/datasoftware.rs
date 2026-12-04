@@ -506,7 +506,7 @@ mod tests {
     // `updater::check_update()` (src/updater/artifact.rs) with this build's
     // own VERSION. The signature itself is proven on the real signed files by
     // `this_build_accepts_the_signed_release_it_ships_with` below.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn this_build_can_update_to_its_next_release() {
         use hbb_common::get_version_number;
@@ -530,8 +530,15 @@ mod tests {
             for update_msi in [false, true] {
                 let query = crate::updater::current_update_artifact_query(update_msi);
                 // The selector the release workflow signs the installers under.
+                #[cfg(target_os = "windows")]
                 assert_eq!((query.platform, query.arch), ("windows", "x86_64"));
-                let asset = format!("rustdesk-{next}-x86_64.{}", query.format);
+                #[cfg(target_os = "macos")]
+                assert_eq!(
+                    (query.platform, query.format),
+                    ("macos", "dmg"),
+                    "datasoftware-windows.yml signs the DMGs as macos/<arch>/dmg"
+                );
+                let asset = format!("rustdesk-{next}-{}.{}", query.arch, query.format);
                 let url = format!("{prefix}{asset}");
                 let file = crate::updater::get_update_download_file_from_url(&url);
                 assert_eq!(
@@ -594,6 +601,40 @@ mod tests {
             let sha256 = crate::update_hash::sha256_reader_hex(&mut installer.as_slice())
                 .expect("sha256");
             assert_eq!(sha256, artifact.sha256, "{name} sha256");
+        }
+        // The release also carries the macOS DMGs. A Mac client runs the same
+        // verify_update_metadata() with platform "macos", its own arch and
+        // format "dmg" (src/updater/artifact.rs), so check those entries with
+        // this build's code too.
+        if std::env::var("DATASOFTWARE_SIGNED_MACOS").as_deref() == Ok("1") {
+            for arch in ["x86_64", "aarch64"] {
+                let query = crate::update_metadata::UpdateArtifactQuery {
+                    platform: "macos",
+                    arch,
+                    format: "dmg",
+                };
+                let artifact = verify_update_metadata(
+                    &metadata,
+                    &signature,
+                    UpdateMetadataRequirements {
+                        expected_version: &display_version,
+                        expected_release_id: &release_id,
+                        expected_artifact_url_prefix: &prefix,
+                        artifact: query,
+                    },
+                )
+                .unwrap_or_else(|e| panic!("a Mac ({arch}) would refuse this release: {e}"));
+                assert_eq!(artifact.version, crate::VERSION);
+                let file = crate::updater::get_update_download_file_from_url(&artifact.url)
+                    .unwrap_or_else(|| panic!("the updater refuses {}", artifact.url));
+                let name = file.file_name().and_then(|n| n.to_str()).expect("file name");
+                assert_eq!(name, format!("rustdesk-{}-{arch}.dmg", crate::VERSION));
+                let dmg = read(name);
+                assert_eq!(dmg.len() as u64, artifact.size, "{name} size");
+                let sha256 = crate::update_hash::sha256_reader_hex(&mut dmg.as_slice())
+                    .expect("sha256");
+                assert_eq!(sha256, artifact.sha256, "{name} sha256");
+            }
         }
     }
 

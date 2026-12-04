@@ -882,6 +882,71 @@ check(
 )
 
 # --------------------------------------------------------------------------
+# 14. macOS
+#
+#     Upstream keeps every custom client away from its silent macOS updater,
+#     signs DMGs only with an Apple Developer ID we do not have, and its
+#     first-run test looks for "<app>.exe". Each of these, merged back
+#     unchanged, leaves customer Macs without updates, without permissions
+#     after an update, or without a password. See DATASOFTWARE_BUILD.md, "macOS".
+# --------------------------------------------------------------------------
+mac_updater = read("src/updater.rs") or ""
+root_update = re.search(
+    r"pub fn check_update_as_root\(\) -> ResultType<bool> \{(.*?)\n\}", mac_updater, re.S
+)
+check(
+    "the macOS root updater accepts this client",
+    root_update is not None
+    and re.search(
+        r"if\s+crate::is_custom_client\(\)\s*&&\s*crate::get_app_name\(\)\s*!=\s*crate::datasoftware::APP_NAME\s*\{",
+        root_update.group(1),
+    )
+    is not None,
+    "upstream's check_update_as_root() skips every custom client, so no Mac "
+    "would ever install an update",
+)
+mac_dart = read("flutter/lib/datasoftware.dart") or ""
+installed_fn = re.search(r"bool _isInstalledInstance\(\) \{(.*?)\n\}", mac_dart, re.S)
+check(
+    "the first-run password also runs on an installed Mac",
+    installed_fn is not None
+    and re.search(
+        r"if \(!bind\.mainIsInstalled\(\)\) return false;\s*(//[^\n]*\n\s*)*if \(Platform\.isMacOS\) return true;",
+        installed_fn.group(1),
+    )
+    is not None,
+    "the executable-name test looks for <app>.exe; without the macOS branch a "
+    "Mac never gets a permanent password and is unreachable unattended",
+)
+pkg = read(".github/datasoftware/package_macos.sh") or ""
+check(
+    "macOS bundles keep a stable designated requirement",
+    'certificate leaf = H\\"$cert_sha1\\"' in pkg
+    and '--requirements "=$requirement"' in pkg
+    and re.search(r'^  DATASOFTWARE_MACOS_BUNDLE_ID: "sk\.datasoftware\.remote"$', release_wf, re.M)
+    and re.search(r'^  DATASOFTWARE_MACOS_CERT_SHA1: "20D4793B880BF9A9019917D578845397526E9AF3"$', release_wf, re.M),
+    "macOS keeps Screen Recording / Accessibility grants against the bundle "
+    "id and certificate; a new id, certificate or an ad-hoc signature makes "
+    "every customer's Mac lose them on the next update",
+)
+check(
+    "macOS bundles report the release version the root updater expects",
+    'pb "Set :CFBundleShortVersionString $version"' in pkg
+    and 'pb "Set :CFBundleIdentifier $BUNDLE_ID"' in pkg
+    and 'mv "$app/Contents/MacOS/RustDesk" "$app/Contents/MacOS/$APP_NAME"' in pkg,
+    "update_from_dmg_as_root() refuses a staged bundle whose version differs "
+    "from the signed metadata or that lacks Contents/MacOS/<app name>",
+)
+check(
+    "the release signs the macOS DMGs into the update metadata",
+    "mac_sign+=(--artifact macos \"$arch\" dmg \"$dmg\")" in release_wf
+    and "for arch in x86_64 aarch64; do" in release_wf
+    and "DATASOFTWARE_SIGNED_MACOS:" in release_wf
+    and "bash .github/datasoftware/package_macos.sh" in release_wf,
+    "a Mac installs only what the one signed rustdesk-update.json lists",
+)
+
+# --------------------------------------------------------------------------
 # Report
 # --------------------------------------------------------------------------
 failed = [r for r in results if not r[0]]

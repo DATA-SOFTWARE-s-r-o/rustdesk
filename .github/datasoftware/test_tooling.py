@@ -91,6 +91,41 @@ def test_set_version_line_endings():
 # ---------------------------------------------------------------------------
 MUTATIONS = [
     (
+        "an upstream merge restores the macOS custom-client skip",
+        "src/updater.rs",
+        "if crate::is_custom_client() && crate::get_app_name() != crate::datasoftware::APP_NAME {",
+        "if crate::is_custom_client() {",
+        "the macOS root updater accepts this client",
+    ),
+    (
+        "the macOS first-run password branch is lost",
+        "flutter/lib/datasoftware.dart",
+        "  if (Platform.isMacOS) return true;\n",
+        "",
+        "the first-run password also runs on an installed Mac",
+    ),
+    (
+        "the macOS signing certificate is swapped",
+        ".github/workflows/datasoftware-windows.yml",
+        'DATASOFTWARE_MACOS_CERT_SHA1: "20D4793B880BF9A9019917D578845397526E9AF3"',
+        'DATASOFTWARE_MACOS_CERT_SHA1: "0000000000000000000000000000000000000000"',
+        "macOS bundles keep a stable designated requirement",
+    ),
+    (
+        "the DMG keeps upstream's bundle version",
+        ".github/datasoftware/package_macos.sh",
+        'pb "Set :CFBundleShortVersionString $version"\n',
+        "",
+        "macOS bundles report the release version the root updater expects",
+    ),
+    (
+        "the DMGs drop out of the signed metadata",
+        ".github/workflows/datasoftware-windows.yml",
+        'mac_sign+=(--artifact macos "$arch" dmg "$dmg")',
+        "true",
+        "the release signs the macOS DMGs into the update metadata",
+    ),
+    (
         "the branding hook is dropped",
         "src/common.rs",
         "    crate::datasoftware::apply_builtin_config();\n",

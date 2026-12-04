@@ -539,7 +539,10 @@ pub fn check_update_as_root() -> ResultType<bool> {
         log::info!("[root-update] Auto update is disabled, skipping.");
         return Ok(false);
     }
-    if crate::is_custom_client() {
+    // >>> DataSoftware: this guard keeps custom clients off the stock RustDesk
+    // releases. Ours updates from its own signed releases instead
+    // (do_check_software_update() asks src/datasoftware.rs), so it must pass. <<<
+    if crate::is_custom_client() && crate::get_app_name() != crate::datasoftware::APP_NAME {
         log::info!("[root-update] Custom client detected, skipping stock update.");
         return Ok(false);
     }

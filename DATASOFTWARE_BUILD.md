@@ -29,7 +29,10 @@ in the tree is untouched upstream code.
 | `flutter/lib/desktop/pages/desktop_setting_page.dart` | About dialog: website link and copyright line. |
 | `flutter/windows/runner/Runner.rc` | Windows executable metadata. |
 | `Cargo.toml`, `Cargo.lock` | Build version (see §5). |
-| `.github/workflows/datasoftware-windows.yml` | Windows x86_64 build and release. New file. |
+| `.github/workflows/datasoftware-windows.yml` | Windows x86_64 and macOS (x86_64, aarch64) build and release. New file. |
+| `.github/datasoftware/package_macos.sh` | Brands, signs and packs the macOS app (§4d). New file. |
+| `src/updater.rs` | One marked hook: the macOS root updater accepts this client (§4d). |
+| `flutter/macos/Runner/AppIcon.icns`, `res/mac-icon.png` | Branded macOS icons. |
 | `.github/workflows/datasoftware-upstream-sync.yml` | Weekly upstream merge proposal. New file. |
 | `.github/datasoftware/set_version.py` | Keeps the build version and the release tag in sync. New file. |
 | `.github/datasoftware/check_customisation.py` | Verifies the customisation is intact. New file. |
@@ -450,14 +453,19 @@ exactly one key, so it has to be updated for the transition as well.
 
 ## 4. Release assets
 
-Every release carries four files:
+Every release carries these files:
 
 ```
-rustdesk-<tag>-x86_64.exe      # what the auto-updater installs
+rustdesk-<tag>-x86_64.exe      # what the Windows auto-updater installs
 rustdesk-<tag>-x86_64.msi      # GPO / manual deployment
+rustdesk-<tag>-x86_64.dmg      # macOS, Intel        (from 1.5.3-2, see §4d)
+rustdesk-<tag>-aarch64.dmg     # macOS, Apple Silicon
 rustdesk-update.json           # signed metadata, read by clients from 1.5.3-1 on
 rustdesk-update.json.sig
 ```
+
+One `rustdesk-update.json` lists every platform's installer; each client
+picks its own entry (`windows/x86_64/exe`, `macos/<arch>/dmg`).
 
 Clients up to 1.5.0-3 build the installer name themselves (section 3), so the
 asset names **must** keep the `rustdesk-` prefix even though the installed
@@ -737,6 +745,120 @@ hours ago and blocks a machine that is perfectly healthy.
 
 ---
 
+## 4d. macOS
+
+Built by the `build-macos` job of `datasoftware-windows.yml` for Intel
+(`macos-15-intel`) and Apple Silicon (`macos-15`), the same way upstream's
+`build-for-macOS` job builds them. A tag push always builds both. The
+Windows job waits for them, because it signs the one `rustdesk-update.json`
+that lists every platform.
+
+### Branding: a rename after the build
+
+`build.py` produces upstream's `RustDesk.app`.
+`.github/datasoftware/package_macos.sh` then turns it into
+`DataSoftware-Remote.app`:
+
+- `Contents/MacOS/RustDesk` becomes `Contents/MacOS/DataSoftware-Remote`, and
+  `CFBundleExecutable` / `CFBundleName` / `CFBundleDisplayName` follow,
+- `CFBundleIdentifier` becomes `sk.datasoftware.remote`,
+- `CFBundleShortVersionString` becomes the release version, e.g. `1.5.3-2`.
+
+This is the shape upstream expects of a custom client. `src/platform/macos.rs`
+derives every path from the app name at run time: `is_installed()` checks
+`/Applications/<app>.app`, the LaunchDaemon/LaunchAgent plists are generated
+from it (`com.carriez.DataSoftware-Remote_service` / `_server`), and the
+updater refuses a staged bundle without `Contents/MacOS/<app>` and
+`Contents/MacOS/service`. The bundle identifier is read back from
+`Info.plist`. The Xcode project and `build.py` stay untouched.
+
+The version matters. The root updater compares the staged bundle's
+`CFBundleShortVersionString` with the version in the signed metadata and
+refuses a mismatch. Flutter would otherwise write `1.5.3` from
+`pubspec.yaml`.
+
+### Signing without an Apple Developer ID
+
+There is no Apple Developer account, and there will not be one. So the DMGs
+are **not notarised**, and Gatekeeper does not know the developer.
+
+The bundle is signed with **our own self-signed certificate**, not ad hoc.
+This is what makes auto-update usable on customer Macs:
+
+- macOS keeps the Screen Recording and Accessibility permissions against the
+  app's *designated requirement*. With an ad-hoc signature that is the code
+  hash, which changes with every build. **Every update would silently revoke
+  both permissions, and the Mac would stay unreachable until someone on site
+  granted them again.**
+- Our requirement is fixed by `package_macos.sh`:
+  `identifier "sk.datasoftware.remote" and certificate leaf = H"<SHA-1>"`. It
+  is the same for every release, so the permissions survive updates.
+- No hardened runtime. It is only needed for notarisation, and its library
+  validation would refuse frameworks signed without a Team ID.
+
+| | |
+| --- | --- |
+| Certificate | `CN=DataSoftware Remote Code Signing, O=DataSoftware, C=SK`, RSA 2048, code signing, valid until 2051-12-04 |
+| SHA-1 | `20D4793B880BF9A9019917D578845397526E9AF3`, pinned in `datasoftware-windows.yml` (`DATASOFTWARE_MACOS_CERT_SHA1`) |
+| Secrets | `DATASOFTWARE_MACOS_P12_BASE64`, `DATASOFTWARE_MACOS_P12_PASSWORD` of `DATA-SOFTWARE-s-r-o/rustdesk` |
+| Backup | Peter's offline copy of the `.p12` and its password |
+
+The macOS job refuses to build if the secret holds a different certificate
+than the pinned SHA-1. `package_macos.sh` verifies the designated requirement,
+the identifier, the entitlements, `--version` and the DMG contents before
+uploading.
+
+**Never replace the certificate or the bundle identifier casually.** Either
+change makes every Mac lose its permissions on the next update. If the
+certificate is lost, a new one works for new installs, but every existing Mac
+needs someone on site once. Restore the secrets from the backup instead:
+
+```bash
+base64 -w0 macos-codesign.p12 | gh secret set DATASOFTWARE_MACOS_P12_BASE64 -R DATA-SOFTWARE-s-r-o/rustdesk
+gh secret set DATASOFTWARE_MACOS_P12_PASSWORD -R DATA-SOFTWARE-s-r-o/rustdesk < macos-codesign.p12.password
+```
+
+### Installing on a Mac (once per machine, on site or over a session)
+
+1. Open the DMG and drag **DataSoftware-Remote** to Applications.
+2. Start it. macOS refuses: *"cannot verify the developer"*. Open **System
+   Settings → Privacy & Security** and click **Open Anyway** (on macOS 14 and
+   older, right-click the app → Open also works). This is the price of not
+   being notarised, and it is needed **only for this first install**. The
+   updater downloads with its own HTTP client and sets no quarantine flag,
+   so updates never ask again.
+3. Grant **Screen Recording** and **Accessibility** when the app asks, then
+   let it install its service (administrator password).
+4. Note the permanent password the first-run dialog shows (§1b). It applies
+   to Macs since this release.
+
+### How a Mac updates
+
+Upstream's silent root updater (`updater::start_auto_update_macos()`, run by
+the LaunchDaemon) does the work. It checks 30 s after the service starts,
+then daily, waits while a session is active, downloads the DMG, verifies it
+against the signed metadata (size and SHA-256), checks the bundle identifier
+and version, and swaps the bundle as root.
+
+Upstream skips that updater for every custom client, because a custom
+client must not install stock RustDesk. Ours updates from its own signed
+releases, so the hook in `check_update_as_root()` lets
+`APP_NAME == DataSoftware-Remote` through. No other path changed.
+
+### What is not tested automatically
+
+CI proves the bundle, the signature, the DMG layout, the signed metadata
+and the upstream update tests. GitHub's runners cannot grant Screen
+Recording, so **permissions surviving an update are verified by hand** on the
+first two macOS releases: install release N, grant the permissions, wait for
+N+1 to install itself, and check that a remote session still shows the
+screen and takes input.
+
+The macOS menu bar icon (`res/mac-tray-*.png`) is still upstream's: it is a
+monochrome template image, and the colour logo does not reduce to one.
+
+---
+
 ## 5. Versioning — important
 
 `crate::VERSION` is generated from the `version` field of `Cargo.toml`
@@ -781,6 +903,9 @@ Triggers:
 - **manual** (`workflow_dispatch`) — optional `version`, and
   `publish-release` to also create the GitHub release,
 - **tag push** matching `1.4.9` or `1.4.9-1` — builds and publishes the release.
+
+A manual run can tick `skip-macos` to build Windows only, for a quick test.
+A tag push always includes macOS.
 
 Artifacts:
 
