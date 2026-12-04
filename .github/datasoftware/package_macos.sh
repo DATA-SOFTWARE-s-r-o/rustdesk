@@ -93,8 +93,10 @@ sign --generate-entitlement-der \
 # --- verify what we are about to ship ---------------------------------------
 codesign --verify --deep --strict --verbose=2 "$app"
 
-actual_requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p' | tr 'A-F' 'a-f')
-expected_requirement="identifier \"$(echo "$BUNDLE_ID" | tr 'A-F' 'a-f')\" and certificate leaf = h\"$cert_sha1\""
+# Compared case-insensitively: codesign prints the hash as H"<lowercase hex>".
+lower() { tr '[:upper:]' '[:lower:]'; }
+actual_requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p' | lower)
+expected_requirement=$(echo "identifier \"$BUNDLE_ID\" and certificate leaf = H\"$cert_sha1\"" | lower)
 if [[ "$actual_requirement" != "$expected_requirement" ]]; then
   echo "Unexpected designated requirement: $actual_requirement" >&2
   echo "Expected:                          $expected_requirement" >&2
