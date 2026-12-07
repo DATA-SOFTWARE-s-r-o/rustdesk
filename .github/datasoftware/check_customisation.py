@@ -14,6 +14,7 @@ to reverse-engineer the intent.
 Exit code 0 means every invariant holds.
 """
 
+import base64
 import re
 import sys
 from pathlib import Path
@@ -687,6 +688,54 @@ if ds:
         is not None,
         "switching disable-change-permanent-password on unconditionally stops "
         "the client from ever setting a permanent password in the first place",
+    )
+
+# --------------------------------------------------------------------------
+# 10a. Reporting the generated password to support (ds-enroll)
+# --------------------------------------------------------------------------
+ffi = read("src/flutter_ffi.rs")
+check(
+    "flutter_ffi.rs exposes main_datasoftware_enroll()",
+    ffi is not None
+    and re.search(
+        r"pub fn main_datasoftware_enroll\(id: String, password: String\)\s*\{\s*"
+        r"crate::datasoftware::enroll\(id, password\);",
+        ffi,
+    )
+    is not None,
+    "the Dart side reports the password through this bridge function; without "
+    "it the client does not compile, with a changed body nothing is reported",
+)
+if dart:
+    check(
+        "the Dart side reports the new password before showing it",
+        re.search(r"_reportToSupport\(id, password\);\s*_showCredentialsDialog\(id, password\);", dart)
+        is not None
+        and re.search(r"bind\s*\.mainDatasoftwareEnroll\(id: id, password: password\)", dart)
+        is not None,
+        "people click OK without writing the password down; the report is what "
+        "keeps the machine reachable",
+    )
+    check(
+        "every start retries a pending password report",
+        re.search(r"_isInstalledInstance\(\)\) return;\s*(//[^\n]*\n\s*)*_reportToSupport\('', ''\);", dart)
+        is not None,
+        "a machine that was offline at install time would otherwise never report",
+    )
+if ds:
+    check(
+        "the password report goes to our server over TLS",
+        'pub const ENROLL_URL: &str = "https://enroll.datasoftware.sk/v1/enroll";' in ds,
+        "anything else sends customers' passwords somewhere we do not control",
+    )
+    enroll_key = re.search(r'pub const ENROLL_PUBLIC_KEY: &str = "([A-Za-z0-9+/=]+)";', ds)
+    check(
+        "the password is sealed to the ds-enroll key",
+        enroll_key is not None
+        and len(base64.b64decode(enroll_key.group(1))) == 32
+        and "sealedbox::seal(password.as_bytes(), pk)" in ds,
+        "the report must be unreadable to anyone but DataSoftware's server; the "
+        "private half is /root/datasoftware-secrets/enroll-x25519.key",
     )
 
 # --------------------------------------------------------------------------

@@ -19,7 +19,7 @@ use base::config::keys;
 use hbb_common::{
     bail,
     config::{self, Config, LocalConfig},
-    log,
+    log, sodiumoxide,
     tls::{get_cached_tls_type, upsert_tls_cache, TlsType},
     ResultType,
 };
@@ -411,9 +411,216 @@ fn recently_attempted(stored: &str, version: &str, now: u64) -> bool {
     ver == version && now - ts < UPDATE_RETRY_AFTER_SECS
 }
 
+// ---------------------------------------------------------------------------
+// Reporting the generated permanent password to DataSoftware support
+// ---------------------------------------------------------------------------
+//
+// The first-run dialog (flutter/lib/datasoftware.dart) shows the generated
+// password once. People click OK without writing it down, and since the
+// password is stored hashed it is then gone. So the client also reports it to
+// the ds-enroll service, sealed (libsodium sealed box) to that service's
+// X25519 public key: only DataSoftware's server can open it, and the
+// installer contains nothing that could.
+//
+// Delivery must survive a machine that is offline at install time. The sealed
+// report is kept in a local option until the service accepts it, retried a
+// few times in the background, and again on every later start of the UI.
+
+/// Where a freshly generated permanent password is reported.
+pub const ENROLL_URL: &str = "https://enroll.datasoftware.sk/v1/enroll";
+
+/// X25519 public key of the ds-enroll service, base64. Its private half lives
+/// only on DataSoftware's server (`/root/datasoftware-secrets/enroll-x25519.key`).
+pub const ENROLL_PUBLIC_KEY: &str = "djANsVEFInxRr4j28mzw/SuM9QtgqalLcTtbrvOSlFc=";
+
+/// Local option holding a sealed report that has not been delivered yet. The
+/// password in it is sealed, so it is unreadable on the machine itself.
+pub const ENROLL_PENDING: &str = "datasoftware-enroll-pending";
+
+/// Delays between delivery attempts within one run of the UI.
+const ENROLL_RETRY_DELAYS_SECS: [u64; 6] = [0, 15, 60, 300, 900, 3600];
+
+/// Report `password` for this machine, or, with an empty `password`, just
+/// retry a report that is still pending. Returns at once; delivery happens on
+/// a background thread. Never panics into the caller.
+pub fn enroll(id: String, password: String) {
+    if !password.is_empty() {
+        match enrollment_public_key().and_then(|pk| seal_report(&pk, &id, &password)) {
+            Ok(report) => LocalConfig::set_option(ENROLL_PENDING.to_owned(), report),
+            Err(err) => {
+                log::error!("DataSoftware: could not seal the password report: {}", err);
+                return;
+            }
+        }
+    }
+    if LocalConfig::get_option(ENROLL_PENDING).is_empty() {
+        return;
+    }
+    std::thread::spawn(deliver_pending);
+}
+
+fn enrollment_public_key() -> ResultType<sodiumoxide::crypto::box_::PublicKey> {
+    use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
+    let raw = STANDARD.decode(ENROLL_PUBLIC_KEY)?;
+    match sodiumoxide::crypto::box_::PublicKey::from_slice(&raw) {
+        Some(pk) => Ok(pk),
+        None => bail!("ENROLL_PUBLIC_KEY is not a 32 byte X25519 key"),
+    }
+}
+
+/// The JSON body ds-enroll expects. `id` may be empty; it is filled in at
+/// delivery, by which time the service has usually come up.
+fn seal_report(
+    pk: &sodiumoxide::crypto::box_::PublicKey,
+    id: &str,
+    password: &str,
+) -> ResultType<String> {
+    use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
+    let _ = sodiumoxide::init();
+    let sealed = sodiumoxide::crypto::sealedbox::seal(password.as_bytes(), pk);
+    Ok(serde_json::json!({
+        "v": 1,
+        "id": id,
+        "hostname": crate::common::hostname(),
+        "username": crate::common::username(),
+        "os": std::env::consts::OS,
+        "version": crate::VERSION,
+        "sealed": STANDARD.encode(sealed),
+    })
+    .to_string())
+}
+
+/// The pending report with the device ID filled in, or None while the ID is
+/// still unknown.
+fn report_with_id(report: &str, id: impl FnOnce() -> String) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(report).ok()?;
+    let has_id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map_or(false, |s| !s.is_empty());
+    if !has_id {
+        let id = id();
+        if id.is_empty() {
+            return None;
+        }
+        value["id"] = serde_json::Value::String(id);
+    }
+    Some(value.to_string())
+}
+
+fn deliver_pending() {
+    let runtime = match hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            log::error!("DataSoftware: no runtime for the password report: {}", err);
+            return;
+        }
+    };
+    for delay in ENROLL_RETRY_DELAYS_SECS {
+        std::thread::sleep(std::time::Duration::from_secs(delay));
+        let pending = LocalConfig::get_option(ENROLL_PENDING);
+        if pending.is_empty() {
+            return; // delivered by another attempt
+        }
+        let Some(body) = report_with_id(&pending, crate::ui_interface::get_id) else {
+            log::info!("DataSoftware: password report waits for the device ID");
+            continue;
+        };
+        match runtime.block_on(post_report(&body)) {
+            Ok(()) => {
+                // Clear only what was delivered: a newer password may have
+                // been reported meanwhile.
+                if LocalConfig::get_option(ENROLL_PENDING) == pending {
+                    LocalConfig::set_option(ENROLL_PENDING.to_owned(), "".to_owned());
+                }
+                log::info!("DataSoftware: password reported to support");
+                return;
+            }
+            Err(err) => log::warn!("DataSoftware: password report not delivered yet: {}", err),
+        }
+    }
+}
+
+async fn post_report(body: &str) -> ResultType<()> {
+    let proxy_conf = Config::get_socks();
+    let tls_url = get_url_for_tls(ENROLL_URL, &proxy_conf);
+    let tls_type = get_cached_tls_type(tls_url);
+    let is_tls_not_cached = tls_type.is_none();
+    let tls_type = tls_type.unwrap_or(TlsType::Rustls);
+    let send = |tls_type| {
+        create_http_client_async(tls_type, false)
+            .post(ENROLL_URL)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::USER_AGENT, "DataSoftware-Remote-Enroll")
+            .body(body.to_owned())
+            .send()
+    };
+    let response = match send(tls_type).await {
+        Ok(resp) => {
+            upsert_tls_cache(tls_url, tls_type, false);
+            resp
+        }
+        Err(err) if is_tls_not_cached && err.is_request() => {
+            let resp = send(TlsType::NativeTls).await?;
+            upsert_tls_cache(tls_url, TlsType::NativeTls, false);
+            resp
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let status = response.status();
+    if !status.is_success() {
+        bail!("{} returned {}", ENROLL_URL, status);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_enrollment_key_is_a_real_x25519_key() {
+        enrollment_public_key().expect("ENROLL_PUBLIC_KEY must decode to 32 bytes");
+        assert!(ENROLL_URL.starts_with("https://"), "the report must travel over TLS");
+    }
+
+    #[test]
+    fn a_sealed_report_opens_only_with_the_matching_private_key() {
+        use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
+        use sodiumoxide::crypto::{box_, sealedbox};
+        let _ = sodiumoxide::init();
+        let (pk, sk) = box_::gen_keypair();
+        let report = seal_report(&pk, "123456789", "Pw2345abcdefgh").unwrap();
+        assert!(!report.contains("Pw2345abcdefgh"), "the password must not travel in plaintext");
+
+        let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(value["v"], 1);
+        assert_eq!(value["id"], "123456789");
+        assert_eq!(value["version"], crate::VERSION);
+        let sealed = STANDARD.decode(value["sealed"].as_str().unwrap()).unwrap();
+        assert_eq!(sealedbox::open(&sealed, &pk, &sk).unwrap(), b"Pw2345abcdefgh");
+        let (other_pk, other_sk) = box_::gen_keypair();
+        assert!(sealedbox::open(&sealed, &other_pk, &other_sk).is_err());
+    }
+
+    #[test]
+    fn a_report_without_an_id_waits_for_one() {
+        let pk = enrollment_public_key().unwrap();
+        let report = seal_report(&pk, "", "Pw2345abcdefgh").unwrap();
+        assert_eq!(report_with_id(&report, String::new), None);
+        let filled = report_with_id(&report, || "987654321".to_owned()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&filled).unwrap();
+        assert_eq!(value["id"], "987654321");
+        let original: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(value["sealed"], original["sealed"]);
+
+        let with_id = seal_report(&pk, "111222333", "Pw2345abcdefgh").unwrap();
+        let kept = report_with_id(&with_id, || panic!("an existing ID is not looked up")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&kept).unwrap()["id"], "111222333");
+    }
 
     #[test]
     fn a_launched_update_is_not_retried_within_the_hour() {

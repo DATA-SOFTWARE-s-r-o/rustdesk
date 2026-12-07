@@ -14,7 +14,9 @@
 // password, sets it, and shows it once together with the device ID, asking the
 // person at the machine to send both to DataSoftware support. The password is
 // per machine: one compromised endpoint does not expose any other. It is never
-// written to disk in plaintext and never leaves the machine on its own.
+// written to disk in plaintext. It leaves the machine only sealed to
+// DataSoftware's ds-enroll public key (see `_reportToSupport`), so support has
+// it even when nobody wrote it down; nothing on the machine can open it again.
 //
 // If the dialog is dismissed without confirming, the next start generates and
 // shows a *new* password rather than trying to recover the old one, which is
@@ -68,6 +70,9 @@ Future<void> ensureInitialPermanentPassword() async {
   // error far away from its cause.
   try {
     if (!_isInstalledInstance()) return;
+    // Deliver a password report that an earlier start could not (offline at
+    // install time, server down). A no-op when nothing is pending.
+    _reportToSupport('', '');
     if (bind.mainGetLocalOption(key: kDataSoftwareInitialPasswordAck) == 'Y') {
       return;
     }
@@ -82,10 +87,25 @@ Future<void> ensureInitialPermanentPassword() async {
       return;
     }
 
-    _showCredentialsDialog(await _waitForId(), password);
+    final id = await _waitForId();
+    // Before the dialog: people click OK without writing the password down.
+    _reportToSupport(id, password);
+    _showCredentialsDialog(id, password);
   } catch (e, stack) {
     debugPrint('DataSoftware: initial password setup failed: $e\n$stack');
   }
+}
+
+/// Hands the password to the Rust side, which seals it to DataSoftware's
+/// ds-enroll key and delivers it in the background, retrying until the server
+/// accepts it (src/datasoftware.rs `enroll`). An empty `id` is filled in there
+/// once the service knows it. Fire and forget: never blocks or breaks startup.
+void _reportToSupport(String id, String password) {
+  bind
+      .mainDatasoftwareEnroll(id: id, password: password)
+      .catchError((Object e) {
+    debugPrint('DataSoftware: password report failed: $e');
+  });
 }
 
 /// True only when *this process* is the installed client.

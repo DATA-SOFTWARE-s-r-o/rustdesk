@@ -175,7 +175,8 @@ Properties worth knowing:
   shared password baked into the build would have to sit in the binary in
   readable form for the dialog to display it, and anyone with the installer
   could extract it.
-- **Never stored in plaintext** and never leaves the machine.
+- **Never stored in plaintext**, and it leaves the machine only sealed to
+  DataSoftware's key, see "Reporting the password to support" below.
 - **Dismissing without confirming is safe.** The next start generates and shows
   a *new* password rather than pretending to recover the old one, which is
   impossible. So the dialog always shows the password actually in effect.
@@ -190,6 +191,36 @@ Properties worth knowing:
   adopting an existing identity, see §4c.
 - The alphabet omits `0/O` and `1/l/I`, because this gets read off a screen and
   typed somewhere else.
+
+### Reporting the password to support
+
+Twice a customer clicked OK in the dialog without writing anything down, and
+since the password is stored hashed it was gone. So, since 1.5.4-2, the client
+also reports the generated password to DataSoftware's **ds-enroll** service
+(source and deployment: `/root/ds-enroll` on the server):
+
+- `flutter/lib/datasoftware.dart` calls `bind.mainDatasoftwareEnroll(id,
+  password)` right before the dialog, and with empty arguments on every start
+  of the installed UI. The bridge function is the one hook in
+  `src/flutter_ffi.rs`.
+- `src/datasoftware.rs::enroll()` seals the password with a libsodium sealed
+  box to `ENROLL_PUBLIC_KEY` (X25519) and POSTs
+  `{"v":1,"id","hostname","username","os","version","sealed"}` to
+  `ENROLL_URL` (`https://enroll.datasoftware.sk/v1/enroll`). The installer
+  contains only the public key; nothing on the machine can open the report
+  again. The private key is `/root/datasoftware-secrets/enroll-x25519.key` —
+  **never rotate it** without shipping a client with the new public key first,
+  or every report in between is unreadable.
+- Until the service answers 2xx, the sealed report stays in the local option
+  `datasoftware-enroll-pending` and is retried (0 s, 15 s, 1 min, 5 min,
+  15 min, 1 h), then again on the next start. A missing ID is filled in at
+  delivery from the service.
+- The service accepts only reports that open with its private key and keeps
+  them sealed at rest. Its enroll listener is write-only; the list of devices
+  and passwords is on a separate listener behind Cloudflare Access.
+
+`check_customisation.py` checks the bridge function, both Dart calls, the URL
+and that the key is a 32-byte key used with `sealedbox::seal`.
 
 ### Locking the password
 

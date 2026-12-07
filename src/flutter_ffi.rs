@@ -1844,6 +1844,15 @@ pub fn main_set_permanent_password_with_result(password: String) -> bool {
     ui_interface::set_permanent_password_with_result(password)
 }
 
+// >>> DataSoftware custom client: report the generated password >>>
+/// Seals the first-run permanent password to DataSoftware's ds-enroll service
+/// and delivers it in the background; an empty `password` only retries a
+/// report that is still pending. See src/datasoftware.rs.
+pub fn main_datasoftware_enroll(id: String, password: String) {
+    crate::datasoftware::enroll(id, password);
+}
+// <<< DataSoftware custom client: report the generated password <<<
+
 pub fn main_get_fingerprint() -> String {
     get_fingerprint()
 }
