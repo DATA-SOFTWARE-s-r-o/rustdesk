@@ -67,3 +67,4 @@ flutter/web/
 # <<< DataSoftware custom client <<<
 # Local git worktrees
 .worktrees/
+flutter/*.sh

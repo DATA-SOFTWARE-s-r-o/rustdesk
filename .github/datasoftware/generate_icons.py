@@ -47,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE = Path(__file__).resolve().parent / "logo-source.png"
 
 # Windows picks the best match from an .ico, so give it the usual ladder.
-ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 TRAY_ICO_SIZES = [16, 24, 32]
 
 PNG_TARGETS = [
