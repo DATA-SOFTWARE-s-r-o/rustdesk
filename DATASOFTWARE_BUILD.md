@@ -1059,6 +1059,10 @@ update after it (section 3). Two guards exist because of that:
     must have moved it to the new release, the installed exe must report it,
     and the service must be running. The client logs are uploaded as an
     artifact either way.
+    First it points `api.`, `remote.` and `enroll.datasoftware.sk` at
+    `0.0.0.0` in the runner's hosts file: the update path only needs
+    github.com, and without this every run left a `runnervm…` device in the
+    console.
 
   It picks the previous release by itself. When there is none, for example the
   first release in a new repository, run it by hand with `from-repo` and

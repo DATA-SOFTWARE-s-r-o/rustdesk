@@ -150,6 +150,28 @@ jobs:
       FROM_REPO: ${{ needs.resolve.outputs.from-repo }}
       FROM_TAG: ${{ needs.resolve.outputs.from-tag }}
     steps:
+      # The client registers with the production ID server as soon as its
+      # service starts, so every run used to leave a "runnervm..." device in the
+      # DataSoftware console (and a 1.5.4-2+ client could report its password).
+      # The update path only talks to github.com, so cut the machine off from
+      # our servers before anything is installed.
+      - name: Keep this throwaway machine out of the DataSoftware console
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = 'api.datasoftware.sk', 'remote.datasoftware.sk', 'enroll.datasoftware.sk'
+          $hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+          $lines = foreach ($n in $names) { "0.0.0.0 $n"; ":: $n" }
+          Add-Content -Path $hosts -Value ([Environment]::NewLine + ($lines -join [Environment]::NewLine))
+          Clear-DnsClientCache
+          foreach ($n in $names) {
+            $ips = [System.Net.Dns]::GetHostAddresses($n) | ForEach-Object IPAddressToString
+            Write-Host "$n -> $($ips -join ', ')"
+            if ($ips | Where-Object { $_ -notin '0.0.0.0', '::' }) {
+              Write-Host "::error::$n still resolves to a real address"
+              exit 1
+            }
+          }
       - name: Install the previous release from its MSI
         shell: pwsh
         run: |
