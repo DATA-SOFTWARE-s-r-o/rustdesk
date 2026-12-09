@@ -689,6 +689,44 @@ if ds:
         "switching disable-change-permanent-password on unconditionally stops "
         "the client from ever setting a permanent password in the first place",
     )
+    # Issue #1: the macOS `--server` process shares the user's LocalConfig and,
+    # locked, refused every reset until it was restarted with launchctl.
+    check(
+        "the permanent-password lock skips --server, --service and --password",
+        re.search(
+            r"INITIAL_PASSWORD_ACK\)\s*==\s*\"Y\"\s*&&\s*password_lock_applies_to\(",
+            ds,
+        )
+        is not None
+        and re.search(
+            r'!matches!\(first_arg,\s*Some\("--server"\s*\|\s*"--service"\s*\|\s*"--password"\)\)',
+            ds,
+        )
+        is not None,
+        "a locked --server (macOS LaunchAgent) refuses the password of a reset",
+    )
+
+if ds:
+    # A technician connected remotely must be able to change the settings;
+    # upstream greys the settings page out during a session by default.
+    consts = read("flutter/lib/consts.dart") or ""
+    check(
+        "remote configuration modification is on by default",
+        re.search(
+            r'OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION: &str = "allow-remote-config-modification"',
+            ds,
+        )
+        is not None
+        and re.search(
+            r"DEFAULT_SETTINGS[\s\S]{0,600}OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION\.to_owned\(\),\s*\"Y\"",
+            ds,
+        )
+        is not None
+        and "'allow-remote-config-modification'" not in consts
+        and '"allow-remote-config-modification"' in consts,
+        "the default must sit in DEFAULT_SETTINGS under the key the Flutter "
+        "side reads (kOptionAllowRemoteConfigModification in consts.dart)",
+    )
 
 # --------------------------------------------------------------------------
 # 10a. Reporting the generated password to support (ds-enroll)

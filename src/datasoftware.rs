@@ -63,6 +63,11 @@ pub const RELAY_SERVER: &str = "";
 /// `.github/datasoftware/check_customisation.py` asserts that.
 pub const INITIAL_PASSWORD_ACK: &str = "datasoftware-initial-password-acknowledged";
 
+/// Upstream's "Enable remote configuration modification" (Settings -> Security
+/// -> Permissions). Only flutter/lib/consts.dart names it
+/// (`kOptionAllowRemoteConfigModification`); hbb_common has no constant.
+const OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION: &str = "allow-remote-config-modification";
+
 /// Public key of the self-hosted RustDesk server.
 /// This is the PUBLIC half only - it is meant to be shipped inside the client.
 /// The server's private key must never be added to this repository.
@@ -206,11 +211,21 @@ pub fn apply_builtin_config() {
         );
     }
 
-    // Not enforced, only a default: automatic updates are on out of the box,
-    // but an administrator can still switch them off on a particular machine.
+    // Not enforced, only defaults: an administrator can still switch either
+    // off on a particular machine (Settings -> General / Security).
+    //   * automatic updates are on out of the box,
+    //   * a technician connected remotely may change the app's settings. With
+    //     upstream's default the settings page of the controlled machine is
+    //     greyed out for as long as somebody is connected, so the technician
+    //     could not fix the configuration in the very session meant for it.
+    //     The permanent password stays locked regardless (see below).
     {
         let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();
         defaults.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "Y".to_owned());
+        defaults.insert(
+            OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION.to_owned(),
+            "Y".to_owned(),
+        );
     }
 
     // Lock the permanent password against changes from the UI - but only once
@@ -233,7 +248,16 @@ pub fn apply_builtin_config() {
     //   * the service does not have it, which leaves `rustdesk.exe --password`
     //     working as an administrative reset. Nothing else in the service
     //     changes the password on its own.
-    if LocalConfig::get_option(INITIAL_PASSWORD_ACK) == "Y" {
+    //
+    // "The service does not have it" is not true everywhere: on macOS the
+    // `--server` process is a LaunchAgent of the logged-in user and reads that
+    // user's LocalConfig, so it saw the acknowledgement too. It then refused
+    // every new password, including the reset of a forgotten one, until it was
+    // restarted with launchctl (issue #1). So the lock is decided by the
+    // process kind as well, see `password_lock_applies_to()`.
+    if LocalConfig::get_option(INITIAL_PASSWORD_ACK) == "Y"
+        && password_lock_applies_to(std::env::args().nth(1).as_deref())
+    {
         let mut builtin = config::BUILTIN_SETTINGS.write().unwrap();
         builtin.insert(
             keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD.to_owned(),
@@ -248,6 +272,19 @@ pub fn apply_builtin_config() {
         UPDATE_OWNER,
         UPDATE_REPO
     );
+}
+
+/// Whether a process started with `first_arg` takes the permanent-password
+/// lock. Only the UI does: it is what offers the password control in
+/// Settings. The background processes that store the password stay unlocked
+/// on every platform:
+///   * `--server` (macOS LaunchAgent, shares the user's LocalConfig) and
+///     `--service` receive the new password over IPC; locking them blocks
+///     the first-run generator after a reset,
+///   * `--password` is the administrative reset and already requires an
+///     installed client and root (core_main.rs).
+fn password_lock_applies_to(first_arg: Option<&str>) -> bool {
+    !matches!(first_arg, Some("--server" | "--service" | "--password"))
 }
 
 #[inline]
@@ -878,6 +915,7 @@ mod tests {
         assert_eq!(Config::get_option(keys::OPTION_KEY), PUBLIC_KEY);
         assert_eq!(Config::get_option(keys::OPTION_RELAY_SERVER), "");
         assert!(Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE));
+        assert_eq!(Config::get_option(OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION), "Y");
         // A rebranded app name is what makes upstream treat this as a custom client.
         assert!(crate::is_custom_client());
     }
@@ -916,6 +954,21 @@ mod tests {
         // Leave no global state behind for the other tests.
         LocalConfig::set_option(INITIAL_PASSWORD_ACK.to_owned(), "".to_owned());
         config::BUILTIN_SETTINGS.write().unwrap().clear();
+    }
+
+    // Issue #1: on macOS the `--server` process shares the user's LocalConfig.
+    // Locked, it refused the password of a reset until restarted by hand.
+    #[test]
+    fn only_the_ui_takes_the_password_lock() {
+        for ui in [None, Some("--tray"), Some("--cm"), Some("--connect")] {
+            assert!(password_lock_applies_to(ui), "{ui:?} must be locked");
+        }
+        for background in ["--server", "--service", "--password"] {
+            assert!(
+                !password_lock_applies_to(Some(background)),
+                "{background} stores the password and must stay unlocked"
+            );
+        }
     }
 
     #[test]

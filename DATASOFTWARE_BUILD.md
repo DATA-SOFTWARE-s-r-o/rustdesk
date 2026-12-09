@@ -107,6 +107,7 @@ updater or Windows compatibility:
 | Relay server | empty — automatic |
 | Public key | `7yMWvosWrAbR2iUFsvbyL0YrMx9P839UfShu+bdwMGg=` |
 | `allow-auto-update` | `Y` |
+| `allow-remote-config-modification` | `Y` (since 1.5.4-3) |
 
 Only the **public** server key is shipped. The RustDesk server private key must
 never be committed to this repository.
@@ -245,6 +246,39 @@ It is a *local* option, so it is evaluated per process, which is deliberate:
   `rustdesk.exe --password <new>` working as an administrative reset. Nothing
   in the service changes the password on its own.
 
+Since 1.5.4-3 the process kind decides too (`password_lock_applies_to()`):
+`--server`, `--service` and `--password` never take the lock, even when they
+can see the acknowledgement. On macOS the `--server` process is a LaunchAgent
+of the logged-in user and reads that user's `LocalConfig`; up to 1.5.4-2 it
+locked itself at start and refused every new password, including a reset,
+until it was restarted with `launchctl` (issue #1).
+
+### Resetting a forgotten password
+
+Since 1.5.4-2 every generated password is on `klienti.datasoftware.sk`
+(section "Reporting the password to support"), so look there first. To make
+the client generate and report a new one:
+
+1. Quit DataSoftware Remote (also from the tray / menu bar).
+2. Remove the line `datasoftware-initial-password-acknowledged = 'Y'` from the
+   `[options]` table of the logged-in user's local config:
+   - Windows: `%APPDATA%\DataSoftware-Remote\config\DataSoftware-Remote_local.toml`
+   - macOS: `~/Library/Preferences/com.carriez.DataSoftware-Remote/DataSoftware-Remote_local.toml`
+3. Start the app. It shows the dialog with a new password, sets it and
+   reports it.
+
+Clients up to 1.5.4-2 on macOS also need the server restarted between steps
+2 and 3, as the logged-in user:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.carriez.DataSoftware-Remote_server
+```
+
+Alternatively, as an administrator on an installed client, set a password
+directly with `--password <new>` (Windows: elevated prompt, the exe in the
+install folder; macOS: `sudo` with the binary in `Contents/MacOS/` of the app).
+That password is not reported, so record it.
+
 The key literal is duplicated in `src/datasoftware.rs` (`INITIAL_PASSWORD_ACK`)
 and `flutter/lib/datasoftware.dart` (`kDataSoftwareInitialPasswordAck`). A
 drift would silently disable the lock, so `check_customisation.py` compares
@@ -323,7 +357,12 @@ What it does:
 - sets `config::APP_NAME`,
 - puts the ID server, API server, public key and the (empty) relay into
   `config::OVERWRITE_SETTINGS`,
-- puts `allow-auto-update = Y` into `config::DEFAULT_SETTINGS`.
+- puts `allow-auto-update = Y` and `allow-remote-config-modification = Y`
+  into `config::DEFAULT_SETTINGS`. The second one is upstream's "Enable remote
+  configuration modification": without it the settings page of the controlled
+  machine is greyed out while somebody is connected, so a technician could not
+  fix the configuration during the session. The permanent password stays
+  locked either way (section 1b).
 
 These are exactly the maps upstream fills from a signed custom client bundle,
 so the resulting behaviour is upstream behaviour.
@@ -331,7 +370,7 @@ so the resulting behaviour is upstream behaviour.
 `OVERWRITE_SETTINGS` values are enforced: `Config::get_option()` prefers them
 over the user's configuration file, and `Config::set_option()` refuses to
 persist a different value. `DEFAULT_SETTINGS` values are only defaults, so an
-administrator can still turn auto-update off on a single machine.
+administrator can still turn either off on a single machine.
 
 Nothing is written to the user's configuration file, so a fresh install is
 configured out of the box and unrelated user preferences are never overwritten
